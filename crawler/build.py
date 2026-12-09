@@ -1,0 +1,382 @@
+"""构建入口：抓取 → 过滤 → 聚类 → 打分 → 产物。
+
+产物就是 App 唯一的数据源：
+  meta.json    本轮元数据（App 先读它，决定要不要拉 feed）
+  feed.json    今日要闻（事件卡）
+  cat/*.json   分类榜
+  status.json  每源健康度（排查根因靠它）
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+
+from ._base import _MISSING, SourceResult, run_source
+from .pipeline import cluster as cluster_mod
+from .pipeline import filter_rules, llm_filter, score
+from .pipeline.normalize import Entry
+from .sources import all_sources
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+CONFIG = ROOT / "config"
+FILTERS = ROOT / "filters"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+ARTIFACT_LIMIT = 60
+
+
+# ---------------------------------------------------------------- 小工具
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def dump_json(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def apply_overrides(src, overrides: dict):
+    rule = overrides.get(src.id) or {}
+    if "enabled" in rule:
+        src.enabled = bool(rule["enabled"])
+    if "every_minutes" in rule:
+        src.every_minutes = int(rule["every_minutes"])
+    return src
+
+
+def scheduled_slot(now: datetime) -> datetime:
+    """最近的 07 / 37 分整点，用来对齐 meta.scheduledFor。"""
+    minute = 7 if now.minute < 37 else 37
+    return now.replace(minute=minute, second=0, microsecond=0)
+
+
+def in_cooldown(prev: dict, now: datetime) -> bool:
+    until = prev.get("cooldownUntil")
+    if not until:
+        return False
+    try:
+        return datetime.fromisoformat(until.replace("Z", "+00:00")) > now
+    except ValueError:
+        return False
+
+
+def is_due(src, prev: dict, now: datetime) -> bool:
+    last = prev.get("lastRunAt")
+    if not last:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    # 留 120 秒抖动余量：GitHub 定时本来就不准，卡太死会误判成"没到期"
+    return (now - last_dt) >= timedelta(minutes=src.every_minutes, seconds=-120)
+
+
+# ---------------------------------------------------------------- 执行
+
+
+def run_one(src, payload) -> SourceResult:
+    with requests.Session() as session:
+        return run_source(src, session, payload)
+
+
+def load_fixture(sid: str):
+    path = FIXTURES / f"{sid}.json"
+    if not path.exists():
+        return _MISSING
+    wrapper = load_json(path, {})
+    return wrapper.get("payload")
+
+
+def skipped(src, stage: str, prev: dict) -> SourceResult:
+    return SourceResult(
+        id=src.id,
+        name=src.name,
+        tier=src.tier,
+        ok=True,
+        stage=stage,
+        ms=0,
+        note=prev.get("note") if prev else None,
+    )
+
+
+# ---------------------------------------------------------------- 状态
+
+
+ATTEMPT_STAGES = {"done", "init", "parse", "normalize", "fetch", "policy", "unknown"}
+
+
+def build_status(results: list[SourceResult], prev_srcs: dict, now: datetime, settings: dict) -> list[dict]:
+    threshold = int((settings.get("circuit_breaker") or {}).get("fail_threshold", 3))
+    cooldown_minutes = int((settings.get("circuit_breaker") or {}).get("cooldown_minutes", 120))
+    out = []
+    for res in results:
+        prev = prev_srcs.get(res.id, {})
+        entry = {
+            "id": res.id,
+            "name": res.name,
+            "tier": res.tier,
+            "ok": res.ok,
+            "stage": res.stage,
+            "kind": res.kind,
+            "error": res.error,
+            "httpStatus": res.http_status,
+            "items": len(res.items),
+            "ms": res.ms,
+            "lastRunAt": prev.get("lastRunAt"),
+            "lastOkAt": prev.get("lastOkAt"),
+            "failStreak": int(prev.get("failStreak") or 0),
+            "cooldownUntil": prev.get("cooldownUntil"),
+            "note": res.note,
+        }
+        if res.stage in ATTEMPT_STAGES:
+            entry["lastRunAt"] = iso(now)
+            if res.ok:
+                entry["lastOkAt"] = iso(now)
+                entry["failStreak"] = 0
+                entry["cooldownUntil"] = None
+            elif res.kind == "PolicySkip":
+                pass  # 主动跳过不算故障，不动熔断计数
+            else:
+                entry["failStreak"] += 1
+                if entry["failStreak"] >= threshold:
+                    until = now + timedelta(minutes=cooldown_minutes)
+                    entry["cooldownUntil"] = iso(until)
+        out.append(entry)
+    return out
+
+
+# ---------------------------------------------------------------- 主流程
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="crawler.build")
+    parser.add_argument("--only", default=os.getenv("ONLY", ""), help="只跑指定源，逗号分隔")
+    parser.add_argument("--fixtures", action="store_true", help="用 fixtures 离线跑，不联网")
+    parser.add_argument("--save-fixtures", action="store_true", help="把本轮 payload 存成 fixtures")
+    parser.add_argument("--probe", action="store_true", help="只探测连通性，不写产物")
+    parser.add_argument("--force", action="store_true", help="忽略到期判断，强制跑（本地调试用）")
+    args = parser.parse_args(argv)
+
+    started = time.monotonic()
+    settings = load_json(CONFIG / "settings.json", {})
+    overrides = load_json(CONFIG / "sources.json", {})
+    prev_status = load_json(DATA / "status.json", {})
+    prev_feed = load_json(DATA / "feed.json", {})
+    prev_srcs = {s["id"]: s for s in prev_status.get("sources", []) if isinstance(s, dict)}
+    prev_heat = {e["id"]: e["heat"] for e in prev_feed.get("events", []) if isinstance(e, dict)}
+
+    sources = [apply_overrides(src, overrides) for src in all_sources()]
+    only = {x.strip() for x in args.only.split(",") if x.strip()}
+    if only:
+        sources = [s for s in sources if s.id in only]
+
+    now = now_utc()
+    results: list[SourceResult] = []
+    todo: list[tuple] = []
+
+    for src in sources:
+        if not src.enabled:
+            results.append(skipped(src, "disabled", prev_srcs.get(src.id, {})))
+            continue
+        if args.fixtures:
+            payload = load_fixture(src.id)
+            if payload is not _MISSING:
+                todo.append((src, payload))
+            else:
+                results.append(skipped(src, "no_fixture", prev_srcs.get(src.id, {})))
+            continue
+        prev = prev_srcs.get(src.id, {})
+        if in_cooldown(prev, now):
+            results.append(skipped(src, "cooldown", prev))
+            continue
+        if not args.force and not is_due(src, prev, now):
+            results.append(skipped(src, "not_due", prev))
+            continue
+        todo.append((src, _MISSING))
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {pool.submit(run_one, src, payload): src for src, payload in todo}
+        for future in as_completed(futures):
+            results.append(future.result())
+
+    if args.save_fixtures:
+        for res in results:
+            if res.ok and res.raw_payload is not None:
+                kind = "text" if isinstance(res.raw_payload, str) else "json"
+                dump_json(FIXTURES / f"{res.id}.json", {"kind": kind, "payload": res.raw_payload})
+
+    if args.probe:
+        _print_probe(results)
+        return 0
+
+    # ---- 发布闸门（防"用没到期的空跑覆盖上一轮好数据"）
+    # 这是最常见也最隐蔽的联动事故：一轮 not_due 把 feed 写成 0 条，
+    # App 端看起来像是"采集全挂了"。
+    has_attempts = any(res.stage in ATTEMPT_STAGES for res in results)
+    if not has_attempts:
+        print("[build] 无源到期，跳过发布（保留上一轮产物）")
+        _print_probe(results)
+        return 0
+    if only and not os.getenv("PUBLISH_PARTIAL"):
+        print("[build] 指定了 --only，默认不发布（避免用部分源覆盖全量 feed；需要时设 PUBLISH_PARTIAL=1）")
+        _print_probe(results)
+        return 0
+
+    # ---- 过滤
+    rules = filter_rules.Rules(FILTERS / "entertainment.json")
+    src_map = {s.id: s for s in sources}
+    kept: list[tuple[Entry, str, str]] = []
+    dropped_rules = 0
+    for res in results:
+        if not res.ok:
+            continue
+        src = src_map[res.id]
+        for item in res.items:
+            label, rule = rules.verdict(item.title)
+            if label == "soft":
+                dropped_rules += 1
+                continue
+            entry = Entry(
+                item=item,
+                source_id=res.id,
+                source_name=res.name,
+                serious=src.serious,
+                category=src.category,
+            )
+            kept.append((entry, label, rule))
+
+    # ---- LLM 兜底（只处理 unknown）
+    llm_cfg = settings.get("llm_filter") or {}
+    unknown_titles = [entry.item.title for entry, label, _ in kept if label == "unknown"]
+    llm_labels = llm_filter.classify(unknown_titles, llm_cfg)
+    final: list[Entry] = []
+    dropped_llm = 0
+    for entry, label, rule in kept:
+        if label == "unknown" and llm_labels.get(entry.item.title) == "soft":
+            dropped_llm += 1
+            continue
+        final.append(entry)
+
+    # ---- 聚类 + 打分
+    clusters = cluster_mod.build_clusters(final, settings.get("cluster") or {})
+    per_source_max: dict[str, float] = {}
+    for entry in final:
+        value = score.raw_heat(entry)
+        if value > per_source_max.get(entry.source_id, 0):
+            per_source_max[entry.source_id] = value
+    events = score.finalize_events(clusters, settings.get("score") or {}, per_source_max, prev_heat)
+
+    now_s = iso(now)
+    for event in events:
+        event["updatedAt"] = now_s
+
+    # ---- 产物
+    run_id = os.getenv("GITHUB_RUN_ID") or f"local-{int(started)}"
+    suffix = (re.sub(r"[^0-9]", "", run_id)[-6:] or re.sub(r"[^0-9a-zA-Z]", "", run_id)[-6:] or "000000")
+    version = f"{now_s}-{suffix}"
+    generated = iso(now_utc())
+
+    status_sources = build_status(results, prev_srcs, now, settings)
+    ok_count = sum(1 for s in status_sources if s["ok"] and s["stage"] in ATTEMPT_STAGES)
+    policy = sum(1 for s in status_sources if s["kind"] == "PolicySkip")
+    failed = sum(
+        1
+        for s in status_sources
+        if (not s["ok"]) and s["stage"] in ATTEMPT_STAGES and s["kind"] != "PolicySkip"
+    )
+    skipped_count = sum(1 for s in status_sources if s["stage"] in ("disabled", "not_due", "cooldown", "no_fixture"))
+
+    last_ok = max((s["lastOkAt"] for s in status_sources if s.get("lastOkAt")), default=None)
+    stale_after = int(settings.get("stale_after_minutes", 120))
+    if last_ok:
+        age = (now - datetime.fromisoformat(last_ok.replace("Z", "+00:00"))).total_seconds() / 60.0
+        stale = age > stale_after
+    else:
+        stale = True
+
+    meta = {
+        "schema": 1,
+        "version": version,
+        "scheduledFor": iso(scheduled_slot(now)),
+        "generatedAt": generated,
+        "runId": run_id,
+        "durationMs": int((time.monotonic() - started) * 1000),
+        "counts": {
+            "raw": sum(len(r.items) for r in results if r.ok),
+            "afterFilter": len(final),
+            "events": len(events),
+            "droppedSoft": dropped_rules + dropped_llm,
+        },
+        "sources": {"ok": ok_count, "degraded": policy, "failed": failed, "skipped": skipped_count},
+        "filterVersion": rules.version,
+        "llm": {"enabled": bool(llm_cfg.get("enabled")), "classified": len(llm_labels)},
+        "stale": stale,
+    }
+
+    feed = {"schema": 1, "version": version, "generatedAt": generated, "events": events[:ARTIFACT_LIMIT]}
+    dump_json(DATA / "meta.json", meta)
+    dump_json(DATA / "feed.json", feed)
+
+    categories: dict[str, list[dict]] = {}
+    for event in events:
+        categories.setdefault(event["category"], []).append(event)
+    for category, items in categories.items():
+        dump_json(
+            DATA / "cat" / f"{category}.json",
+            {"schema": 1, "version": version, "category": category, "events": items[:30]},
+        )
+    # 清掉本轮不再出现的分类文件，避免 App 读到过期分类
+    for old in (DATA / "cat").glob("*.json"):
+        if old.stem not in categories:
+            old.unlink()
+
+    dump_json(
+        DATA / "status.json",
+        {"schema": 1, "version": version, "generatedAt": generated, "runId": run_id, "sources": status_sources},
+    )
+
+    _print_summary(meta, status_sources)
+    return 0
+
+
+def _print_summary(meta: dict, status_sources: list[dict]) -> None:
+    print(f"[build] ok raw={meta['counts']['raw']} kept={meta['counts']['afterFilter']} events={meta['counts']['events']} stale={meta['stale']}")
+    for s in status_sources:
+        mark = "OK " if s["ok"] else "ERR"
+        print(f"  {mark} {s['id']:<10} stage={s['stage']:<9} items={s['items']:<3} {s['ms']:>5}ms {s.get('note') or ''}")
+
+
+def _print_probe(results: list[SourceResult]) -> None:
+    print("[probe] 连通性探测（不写产物）")
+    for res in results:
+        print(f"  {res.id:<12} ok={res.ok} stage={res.stage} kind={res.kind} items={len(res.items)} {res.ms}ms {res.error or ''}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

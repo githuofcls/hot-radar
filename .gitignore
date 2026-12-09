@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+.venv/
+
+# 本地工具与密钥（便携 Git、SSH 私钥），绝不进仓库
+.tools/
+data/*.tmp
+crawler/state/
+
+# 产物由 CI 每轮重新生成，不进仓库（避免历史里堆几千份 JSON）
+data/*.json
+data/cat/*.json
+
+# Android 构建产物与本机配置，不进仓库
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/screenshot*.png

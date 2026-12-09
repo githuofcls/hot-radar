@@ -1,0 +1,89 @@
+name: crawl-and-publish
+
+# 调度设计（对应 docs/CONTRACT.md「延迟四层解法」）：
+#  1. 错峰 cron：用 7/37 分，避开全网整点拥堵
+#  2. 外部触发器：可另行用 Cloudflare Worker 调 workflow_dispatch（见 docs）
+#  3. 延迟可见：meta.json 里有 scheduledFor / generatedAt
+#  4. 幂等：每轮全量覆盖，晚跑只影响新鲜度
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "只跑指定源，逗号分隔（留空=全部）"
+        required: false
+        default: ""
+      dry_run:
+        description: "true = 只抓不发布"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # 状态跨轮持久化：Actions 是无状态的，靠 cache 还原上一轮的 status/熔断计数
+      - name: restore state
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/status.json
+            data/feed.json
+            crawler/state
+          key: radar-state-${{ github.run_id }}
+          restore-keys: radar-state-
+
+      - name: install deps
+        run: pip install -r requirements.txt
+
+      - name: crawl
+        env:
+          TZ: Asia/Shanghai
+          ONLY: ${{ github.event.inputs.only }}
+          WEIBO_BAND_ID: ${{ vars.WEIBO_BAND_ID }}
+          WEIBO_COOKIE: ${{ secrets.WEIBO_COOKIE }}
+          LLM_API_BASE: ${{ secrets.LLM_API_BASE }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+        run: python -m crawler.build
+
+      - name: report
+        if: always()
+        continue-on-error: true
+        run: python -m crawler.report
+
+      # 数据不提交进仓库：走 Pages artifact 部署，避免仓库每天长大 200MB
+      - name: upload pages artifact
+        if: github.event.inputs.dry_run != 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: data
+
+  deploy:
+    needs: build
+    if: github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

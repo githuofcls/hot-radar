@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "timezone": "Asia/Shanghai",
+  "retention_hours": 72,
+  "stale_after_minutes": 120,
+  "cluster": {
+    "jaccard_threshold": 0.35,
+    "window_hours": 24,
+    "min_title_len": 6
+  },
+  "score": {
+    "platform_weight": 0.8,
+    "serious_weight": 0.2,
+    "serious_cap": 3
+  },
+  "circuit_breaker": {
+    "fail_threshold": 3,
+    "cooldown_minutes": 120
+  },
+  "llm_filter": {
+    "enabled": false,
+    "batch": 20,
+    "model": ""
+  }
+}

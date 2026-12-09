@@ -1,0 +1,504 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.hotradar.app.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.hotradar.app.data.Meta
+import com.hotradar.app.data.RadarEvent
+import java.time.Duration
+import java.time.Instant
+
+// 只保留展示顺序和中文名；哪些分类真的存在，由当前数据决定。
+// 之前硬编码全部 9 个分类，导致「时政」永远是空页（没有源归到 politics）。
+private val CATEGORY_LABELS: Map<String, String> = linkedMapOf(
+    "society" to "社会",
+    "politics" to "时政",
+    "finance" to "财经",
+    "tech" to "科技",
+    "world" to "国际",
+    "industry" to "产业",
+    "health" to "健康",
+    "sports" to "体育",
+)
+
+@Composable
+fun RadarApp(vm: FeedViewModel) {
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val ui = vm.ui
+
+    if (showSettings) {
+        SettingsScreen(
+            initialBaseUrls = ui.baseUrlsText,
+            initialBlocked = ui.blockedText,
+            onBack = { showSettings = false },
+            onSave = { baseUrls, blocked ->
+                vm.saveSettings(baseUrls, blocked)
+                showSettings = false
+            },
+        )
+        return
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("热点雷达", fontWeight = FontWeight.SemiBold) },
+                actions = {
+                    if (ui.loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp).padding(end = 4.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                    TextButton(onClick = vm::refresh, enabled = !ui.loading) { Text("刷新") }
+                    TextButton(onClick = { showSettings = true }) { Text("设置") }
+                },
+            )
+        },
+    ) { padding ->
+        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+            FreshnessStrip(ui)
+            val availableCategories = categoriesInOrder(ui.snapshot?.feed?.events?.map { it.category }.orEmpty())
+            CategoryBar(
+                selected = ui.category,
+                categories = availableCategories,
+                onSelect = vm::setCategory,
+            )
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                val snapshot = ui.snapshot
+                when {
+                    snapshot == null && ui.loading -> CenterHint("正在加载…")
+                    snapshot == null -> SetupHint(
+                        error = ui.error,
+                        onOpenSettings = { showSettings = true },
+                        onRetry = vm::refresh,
+                    )
+                    else -> {
+                        val events = vm.visibleEvents()
+                        if (events.isEmpty()) {
+                            CenterHint("这个分类下暂时没有内容")
+                        } else {
+                            EventList(
+                                events = events,
+                                readIds = ui.readIds,
+                                onOpen = { event ->
+                                    vm.markRead(event.id)
+                                    selectedId = event.id
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val selected = ui.snapshot?.feed?.events?.firstOrNull { it.id == selectedId }
+    if (selected != null) {
+        EventSheet(event = selected, onDismiss = { selectedId = null })
+    }
+}
+
+@Composable
+private fun FreshnessStrip(ui: UiState) {
+    val meta = ui.snapshot?.meta ?: return
+    val minutes = ageMinutes(meta.generatedAt)
+    val warn = meta.stale || minutes >= 120
+
+    val background = if (warn) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
+    val foreground = if (warn) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(color = background, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 只保留一个 weight：之前有两个 weight 抢空间，文案被截成「14 小时…」
+            Text(
+                text = if (warn) "数据可能已过期 · ${freshnessText(meta)}" else freshnessText(meta),
+                style = MaterialTheme.typography.labelMedium,
+                color = foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (meta.sources.failed > 0) {
+                Text(
+                    text = "${meta.sources.failed} 个源异常",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            if (ui.error != null && !ui.loading) {
+                Text(
+                    text = "刷新失败",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryBar(
+    selected: String?,
+    categories: List<String>,
+    onSelect: (String?) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = selected == null,
+            onClick = { onSelect(null) },
+            label = { Text("全部") },
+        )
+        categories.forEach { key ->
+            FilterChip(
+                selected = selected == key,
+                onClick = { onSelect(key) },
+                label = { Text(CATEGORY_LABELS[key] ?: key) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EventList(
+    events: List<RadarEvent>,
+    readIds: Set<String>,
+    onOpen: (RadarEvent) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(events, key = { it.id }) { event ->
+            EventCard(
+                event = event,
+                read = readIds.contains(event.id),
+                onClick = { onOpen(event) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EventCard(event: RadarEvent, read: Boolean, onClick: () -> Unit) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HeatBadge(event.heat, event.heatTrend)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = categoryLabel(event.category),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                // 单源事件显示来源名；多源显示数量。热度会并排同分，需要来源做上下文。
+                val leadSource = event.sources.firstOrNull()?.sourceName.orEmpty()
+                val sourceText = if (event.sourceCount >= 2 || leadSource.isBlank()) {
+                    if (event.sourceCount >= 2) "${event.sourceCount} 个来源" else ""
+                } else {
+                    leadSource
+                }
+                if (sourceText.isNotBlank()) {
+                    Text(
+                        text = sourceText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = event.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
+                color = if (read) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (event.summary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = event.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeatBadge(heat: Double, trend: String) {
+    val suffix = when (trend) {
+        "up" -> " ↑"
+        "down" -> " ↓"
+        "new" -> " 新"
+        else -> ""
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Text(
+            text = heat.toInt().toString() + suffix,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun EventSheet(event: RadarEvent, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HeatBadge(event.heat, event.heatTrend)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = categoryLabel(event.category),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(text = event.title, style = MaterialTheme.typography.headlineSmall)
+            if (event.summary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = event.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = "来源（${event.sources.size}）",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            event.sources.forEachIndexed { index, source ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (source.url.isNotBlank()) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(source.url)),
+                                    )
+                                }
+                            }
+                        },
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = source.sourceName.ifBlank { source.sourceId },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = source.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (index != event.sources.lastIndex) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    initialBaseUrls: String,
+    initialBlocked: String,
+    onBack: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    var baseUrls by rememberSaveable { mutableStateOf(initialBaseUrls) }
+    var blocked by rememberSaveable { mutableStateOf(initialBlocked) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("设置") },
+                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                actions = { TextButton(onClick = { onSave(baseUrls, blocked) }) { Text("保存") } },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+        ) {
+            Text("数据源地址", style = MaterialTheme.typography.titleSmall)
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = baseUrls,
+                onValueChange = { baseUrls = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                placeholder = { Text("https://xxx.github.io/hot-radar") },
+                supportingText = { Text("可填多个，一行一个，按顺序自动 fallback") },
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+            Text("屏蔽词", style = MaterialTheme.typography.titleSmall)
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = blocked,
+                onValueChange = { blocked = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 4,
+                placeholder = { Text("每行一个词，标题包含即隐藏") },
+                supportingText = { Text("只在本机生效，不会上传") },
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(
+                text = "说明\n· 数据源只需指向采集端发布的静态目录（含 meta.json / feed.json）\n· 本地联调可用 http://127.0.0.1:8080，配合 adb reverse",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CenterHint(text: String) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(text = text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SetupHint(error: String?, onOpenSettings: () -> Unit, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("还没有可用的数据", style = MaterialTheme.typography.titleMedium)
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = error ?: "请先在设置里填写数据源地址",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(onClick = onRetry) { Text("重试") }
+            TextButton(onClick = onOpenSettings) { Text("去设置") }
+        }
+    }
+}
+
+private fun categoryLabel(key: String): String = CATEGORY_LABELS[key] ?: key
+
+/** 按展示顺序排列当前数据里真实存在的分类，避免出现空分类页。 */
+private fun categoriesInOrder(present: List<String>): List<String> {
+    val distinct = present.distinct()
+    val known = CATEGORY_LABELS.keys.filter { distinct.contains(it) }
+    val unknown = distinct.filter { !CATEGORY_LABELS.containsKey(it) }.sorted()
+    return known + unknown
+}
+
+private fun ageMinutes(iso: String): Long = try {
+    Duration.between(Instant.parse(iso), Instant.now()).toMinutes().coerceAtLeast(0)
+} catch (e: Exception) {
+    0
+}
+
+private fun freshnessText(meta: Meta): String {
+    val minutes = ageMinutes(meta.generatedAt)
+    val base = when {
+        minutes < 1 -> "刚刚更新"
+        minutes < 60 -> "$minutes 分钟前更新"
+        else -> "${minutes / 60} 小时前更新"
+    }
+    return "$base · ${meta.counts.events} 条事件"
+}

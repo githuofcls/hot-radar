@@ -1,0 +1,31 @@
+name: heartbeat
+
+# 为什么需要这个：GitHub 会在「仓库 60 天无活动」后自动禁用 scheduled workflow。
+# 数据走 artifact 部署、不提交进仓库，所以没有天然活动。这个每月一次的空提交
+# 是极低成本兜底，防止"几小时没更新"被误判成延迟、实则是被停用。
+on:
+  schedule:
+    - cron: "12 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  beat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: touch
+        run: date -u +%FT%TZ > data/.heartbeat
+      - name: commit
+        run: |
+          git config user.name "hot-radar-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/.heartbeat
+          if git diff --cached --quiet; then
+            echo "no change"
+            exit 0
+          fi
+          git commit -m "chore: heartbeat $(date -u +%F)"
+          git push

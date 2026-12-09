@@ -1,0 +1,9 @@
+{
+  "_comment": "只写要覆盖的源；没写的用代码里的默认值。",
+  "weibo": { "enabled": true, "every_minutes": 120 },
+  "github": { "enabled": false },
+  "thepaper": { "enabled": false },
+  "caixin": { "enabled": false },
+  "cctv": { "enabled": false },
+  "zaobao": { "enabled": false }
+}
