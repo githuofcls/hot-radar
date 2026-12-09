@@ -91,16 +91,35 @@ object Settings {
         prefs(context).edit().putString("push_last_version", version).apply()
     }
 
-    fun notifiedIds(context: Context): Set<String> =
-        (prefs(context).getStringSet("push_notified_ids", emptySet()) ?: emptySet()).toSet()
+    fun notifiedIds(context: Context): Set<String> = notifiedList(context).toSet()
+
+    /**
+     * 用「有序 CSV」而不是 StringSet：Set 无序，截断时 last(400) 是随机的，
+     * 可能把刚推过的 id 丢掉，导致重复提醒。CSV 保留插入顺序，截断即丢最老。
+     */
+    private fun notifiedList(context: Context): MutableList<String> {
+        val prefs = prefs(context)
+        val csv = prefs.getString("push_notified_csv", null)
+        if (csv != null) {
+            return csv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        }
+        // 兼容旧版本的 StringSet 存储，下次写入时自动迁移成 CSV
+        val legacy = prefs.getStringSet("push_notified_ids", emptySet()) ?: emptySet()
+        return legacy.toMutableList()
+    }
 
     fun markNotified(context: Context, ids: Collection<String>) {
         if (ids.isEmpty()) return
-        val next = notifiedIds(context).toMutableSet()
-        next.addAll(ids)
-        // 只保留最近 400 个，避免无限增长
-        val trimmed = if (next.size > 400) next.toList().takeLast(400).toSet() else next
-        prefs(context).edit().putStringSet("push_notified_ids", trimmed).apply()
+        val list = notifiedList(context)
+        val existing = list.toMutableSet()
+        for (id in ids) {
+            if (existing.add(id)) list.add(id)
+        }
+        val trimmed = if (list.size > 400) list.takeLast(400) else list
+        prefs(context).edit()
+            .putString("push_notified_csv", trimmed.joinToString(","))
+            .remove("push_notified_ids")
+            .apply()
     }
 
     private fun today(): String = java.time.LocalDate.now().toString()

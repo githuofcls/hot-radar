@@ -119,8 +119,17 @@ class RadarRepository(private val context: Context) {
             val target = File(cacheDir, name)
             val tmp = File(cacheDir, "$name.tmp")
             tmp.writeText(content, Charsets.UTF_8)
-            if (target.exists()) target.delete()
-            tmp.renameTo(target)
+            // 先写临时文件再原子替换：避免"删了旧的、还没换上新"时崩溃导致缓存丢失
+            try {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (e: Exception) {
+                target.delete()
+                tmp.renameTo(target)
+            }
         } catch (e: Exception) {
             // 缓存写失败不影响本次展示，下一次刷新会覆盖
         }

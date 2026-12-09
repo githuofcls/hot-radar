@@ -218,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--save-fixtures", action="store_true", help="把本轮 payload 存成 fixtures")
     parser.add_argument("--probe", action="store_true", help="只探测连通性，不写产物")
     parser.add_argument("--force", action="store_true", help="忽略到期判断，强制跑（本地调试用）")
+    parser.add_argument("--check", action="store_true", help="fixtures 回归：有 fixture 的启用源必须解析成功")
     args = parser.parse_args(argv)
 
     started = time.monotonic()
@@ -273,6 +274,19 @@ def main(argv: list[str] | None = None) -> int:
         set_output("published", "false")
         _print_probe(results)
         return 0
+
+    # ---- fixtures 回归：改解析后先离线验证，别把坏解析推到线上
+    if args.check:
+        if not args.fixtures:
+            print("[check] --check 需要配合 --fixtures 使用")
+            return 2
+        checked = [r for r in results if r.stage not in ("no_fixture", "disabled")]
+        bad = [r for r in checked if not r.ok]
+        print(f"[check] 已校验 {len(checked)} 个源，失败 {len(bad)} 个")
+        for r in bad:
+            print(f"  FAIL {r.id}: stage={r.stage} kind={r.kind} {r.error or ''}")
+        set_output("published", "false")
+        return 1 if bad else 0
 
     # ---- 发布闸门（防"用没到期的空跑覆盖上一轮好数据"）
     # 这是最常见也最隐蔽的联动事故：一轮 not_due 把 feed 写成 0 条，

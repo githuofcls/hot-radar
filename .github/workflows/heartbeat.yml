@@ -1,4 +1,4 @@
-name: heartbeat
+﻿name: heartbeat
 
 # 为什么需要这个：GitHub 会在「仓库 60 天无活动」后自动禁用 scheduled workflow。
 # 数据走 artifact 部署、不提交进仓库，所以没有天然活动。这个每月一次的空提交
@@ -15,7 +15,7 @@ jobs:
   beat:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: touch
         run: date -u +%FT%TZ > data/.heartbeat
       - name: commit
