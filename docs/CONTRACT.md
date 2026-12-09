@@ -89,6 +89,12 @@ heat = 100 * (0.8 * 平台归一化 + 0.2 * min(严肃源数, 3)/3)   # 仅当�
    App 看起来像「采集全挂了」——这是最隐蔽的联动事故（实测踩过一次）。
 2. **`--only` → 默认不发布**。否则用部分源跑一次就覆盖了全量 feed。
    确实要发布时设 `PUBLISH_PARTIAL=1`。
+3. **「没发布」必须告诉 workflow**。`build.py` 通过 `published=true/false` 输出
+   给 Actions；上传 artifact 与 deploy 都以它为前提。
+
+   > 这一条是被真实事故逼出来的：发布闸门跳过写产物后，workflow 仍把空的
+   > `data/` 上传部署，线上直接变成 **404**，而所有 run 都显示 success。
+   > 排查时不能只看 run 结论，要看 `published` 输出与站点实际返回码。
 
 ---
 
@@ -102,6 +108,7 @@ heat = 100 * (0.8 * 平台归一化 + 0.2 * min(严肃源数, 3)/3)   # 仅当�
 | 某源 0 条但 HTTP 200 | `stage=parse` + fixtures | 改版 / 风控返回空 / 过滤全拦 | 别急着换 UA、换代理 |
 | 某源 403/429 | `failStreak`、`lastOkAt` | IP 段被拦 / 需 Cookie / 频率超限 | 别在同一轮重试 5 次 |
 | App 显示旧数据 | `meta.version` 与本地缓存 | 缓存未失效 / 两个 version 不一致 | 别清数据库 |
+| **线上突然 404** | 那一次 run 的 `published` 输出 | 空跑仍上传了空 artifact | 别去改 Pages 设置 |
 | 娱乐内容漏进来 | 词库分组命中 | 词库缺词 / 源本身脏 / 聚类误合并 | 别一口气加 50 个词 |
 | **社会类消失、只剩科技财经** | 打分权重与 serious 逻辑 | serious 无差别加分 / 对数归一化 | 别去动采集和词库 |
 

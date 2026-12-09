@@ -19,3 +19,4 @@ android/local.properties
 android/.idea/
 android/*.iml
 android/screenshot*.png
+android/_p*.png
