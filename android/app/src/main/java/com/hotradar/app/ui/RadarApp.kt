@@ -2,8 +2,12 @@
 
 package com.hotradar.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +88,7 @@ fun RadarApp(vm: FeedViewModel) {
     var query by rememberSaveable { mutableStateOf("") }
 
     val ui = vm.ui
+    val context = LocalContext.current
 
     if (showSettings) {
         SettingsScreen(
@@ -118,7 +123,7 @@ fun RadarApp(vm: FeedViewModel) {
                         TextButton(onClick = { screen = SCREEN_FEED }) { Text("返回") }
                     }
                 },
-                actions = {
+actions = {
                     if (screen == SCREEN_FEED) {
                         if (ui.loading) {
                             CircularProgressIndicator(
@@ -132,6 +137,10 @@ fun RadarApp(vm: FeedViewModel) {
                         TextButton(onClick = { screen = SCREEN_FAVORITES }) { Text("收藏") }
                         TextButton(onClick = { screen = SCREEN_SEARCH }) { Text("搜索") }
                         TextButton(onClick = { showSettings = true }) { Text("设置") }
+                    } else if (screen == SCREEN_FAVORITES) {
+                        TextButton(onClick = { exportFavorites(context, vm.favoriteEvents()) }) {
+                            Text("导出")
+                        }
                     }
                 },
             )
@@ -534,6 +543,45 @@ private fun EventSheet(
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- 导出
+
+/**
+ * 收藏导出成 Markdown，复制到剪贴板。
+ * 为什么不是"分享文件"：个人场景里最常用的动作是粘到笔记/微信/文档，
+ * 剪贴板一步到位，不用再挑应用；需要文件时再说。
+ */
+private fun exportFavorites(context: Context, events: List<RadarEvent>) {
+    if (events.isEmpty()) {
+        Toast.makeText(context, "收藏夹是空的", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val markdown = buildString {
+        appendLine("# 热点雷达 · 收藏（${events.size} 条）")
+        appendLine()
+        events.forEachIndexed { index, event ->
+            appendLine("## ${index + 1}. ${event.title}")
+            appendLine(
+                "- 分类：${categoryLabel(event.category)} · 热度 ${event.heat.toInt()} · " +
+                    "${event.sourceCount} 个来源",
+            )
+            event.firstSeenAt?.let {
+                appendLine("- 首见：${it.replace('T', ' ').removeSuffix("Z")}")
+            }
+            if (event.summary.isNotBlank()) {
+                appendLine("- 摘要：${event.summary}")
+            }
+            event.sources.forEach { source ->
+                val link = if (source.url.isNotBlank()) " ${source.url}" else ""
+                appendLine("- 来源：${source.sourceName}$link")
+            }
+            appendLine()
+        }
+    }
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("热点雷达收藏", markdown))
+    Toast.makeText(context, "已复制 ${events.size} 条收藏到剪贴板", Toast.LENGTH_SHORT).show()
 }
 
 // ---------------------------------------------------------------- 设置
