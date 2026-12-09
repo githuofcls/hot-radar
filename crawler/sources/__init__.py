@@ -37,9 +37,11 @@ def all_sources() -> list:
         GithubTrending(),
         # T2：子榜/需参数，允许失败
         Weibo(),
-        # T2：RSSHub，路由需本地验证后再开（默认关闭）
+        # T2：RSSHub，路由已用 --probe 实测可用后再开
         RssHubSource("thepaper", "澎湃新闻", "/thepaper/featured", category="society"),
         RssHubSource("caixin", "财新", "/caixin/latest", category="finance"),
-        RssHubSource("cctv", "央视新闻", "/cctv/world", category="politics"),
+        RssHubSource("cctv", "央视新闻", "/cctv/world", category="world"),
+        RssHubSource("cctvcn", "央视国内", "/cctv/china", category="politics"),
+        RssHubSource("govzc", "最新政策", "/gov/zhengce/zuixin", category="politics"),
         RssHubSource("zaobao", "联合早报", "/zaobao/realtime/china", category="world"),
     ]

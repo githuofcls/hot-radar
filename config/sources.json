@@ -1,9 +1,11 @@
 {
-  "_comment": "只写要覆盖的源；没写的用代码里的默认值。",
+  "_comment": "只写要覆盖的源；没写的用代码里的默认值。RSSHub 路由已于 2026-12 实测可用。",
   "weibo": { "enabled": true, "every_minutes": 120 },
   "github": { "enabled": false },
-  "thepaper": { "enabled": false },
-  "caixin": { "enabled": false },
-  "cctv": { "enabled": false },
-  "zaobao": { "enabled": false }
+  "thepaper": { "enabled": true, "every_minutes": 60 },
+  "caixin": { "enabled": true, "every_minutes": 60 },
+  "cctv": { "enabled": true, "every_minutes": 60 },
+  "cctvcn": { "enabled": true, "every_minutes": 60 },
+  "govzc": { "enabled": true, "every_minutes": 60 },
+  "zaobao": { "enabled": true, "every_minutes": 60 }
 }

@@ -13,7 +13,10 @@ import os
 from .._base import SourceError, request
 from .rss import RssSource
 
-DEFAULT_INSTANCES = ["https://rsshub.app", "https://rsshub.rssforever.com"]
+# 2026-12 实测：rsshub.app 连接超时、pseudoyu 连接失败；
+# hub.slarker.me 四条路由全通，rssforever 部分可用（澎湃/联合早报 503）。
+# 顺序即优先级，失败自动切下一个。
+DEFAULT_INSTANCES = ["https://hub.slarker.me", "https://rsshub.rssforever.com"]
 
 
 def instances() -> list[str]:
