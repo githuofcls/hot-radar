@@ -81,7 +81,10 @@ private const val SCREEN_FAVORITES = "favorites"
 private const val SCREEN_SEARCH = "search"
 
 @Composable
-fun RadarApp(vm: FeedViewModel) {
+fun RadarApp(
+    vm: FeedViewModel,
+    onRequestNotificationPermission: () -> Unit = {},
+) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var screen by rememberSaveable { mutableStateOf(SCREEN_FEED) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -97,6 +100,7 @@ fun RadarApp(vm: FeedViewModel) {
             initialKeywords = ui.keywordsText,
             initialPush = ui.pushEnabled,
             onBack = { showSettings = false },
+            onRequestNotificationPermission = onRequestNotificationPermission,
             onSave = { baseUrls, blocked, keywords, push ->
                 vm.saveSettings(baseUrls, blocked, keywords, push)
                 showSettings = false
@@ -593,6 +597,7 @@ private fun SettingsScreen(
     initialKeywords: String,
     initialPush: Boolean,
     onBack: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onSave: (String, String, String, Boolean) -> Unit,
 ) {
     var baseUrls by rememberSaveable { mutableStateOf(initialBaseUrls) }
@@ -653,7 +658,13 @@ private fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = pushEnabled, onCheckedChange = { pushEnabled = it })
+                Switch(
+                    checked = pushEnabled,
+                    onCheckedChange = {
+                        pushEnabled = it
+                        if (it) onRequestNotificationPermission()
+                    },
+                )
             }
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedTextField(
@@ -731,5 +742,5 @@ private fun freshnessText(meta: Meta): String {
         minutes < 60 -> "$minutes 分钟前更新"
         else -> "${minutes / 60} 小时前更新"
     }
-    return "$base · ${meta.counts.events} 条事件"
+    return "$base · 共 ${meta.counts.events} 条"
 }

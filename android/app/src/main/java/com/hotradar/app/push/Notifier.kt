@@ -36,9 +36,14 @@ object Notifier {
         manager.createNotificationChannel(channel)
     }
 
-    fun show(context: Context, events: List<RadarEvent>) {
-        if (events.isEmpty()) return
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+    /**
+     * 返回「是否真的发出去了」。
+     * 调用方必须据此决定要不要记账——否则通知被系统拦掉（未授权/渠道关闭）时，
+     * 事件会被永久标记为"已推送"，用户永远收不到，而且当天额度还被吃掉。
+     */
+    fun show(context: Context, events: List<RadarEvent>): Boolean {
+        if (events.isEmpty()) return false
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
         ensureChannel(context)
 
         val title = if (events.size == 1) events[0].title else "${events.size} 条新热点"
@@ -65,6 +70,8 @@ object Notifier {
             .setContentIntent(pending)
             .build()
 
-        runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification) }
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        }.isSuccess
     }
 }

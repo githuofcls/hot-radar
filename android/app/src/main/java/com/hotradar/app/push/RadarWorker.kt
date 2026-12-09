@@ -2,6 +2,7 @@ package com.hotradar.app.push
 
 import android.content.Context
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.hotradar.app.data.RadarRepository
@@ -26,6 +27,10 @@ class RadarWorker(
         val ctx = applicationContext
 
         if (!Settings.pushEnabled(ctx)) return Result.success()
+        if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+            // 没授权就别白跑网络，也别记账；等用户开启后下一轮自然恢复
+            return Result.success()
+        }
         if (inQuietHours()) return Result.success()
         if (Settings.dailyCount(ctx) >= DAILY_CAP) return Result.success()
 
@@ -59,10 +64,17 @@ class RadarWorker(
         val budget = (DAILY_CAP - Settings.dailyCount(ctx)).coerceAtLeast(0)
         val picked = candidates.take(minOf(MAX_PER_RUN, budget))
 
-        Settings.setLastVersion(ctx, version)
-        if (picked.isEmpty()) return Result.success()
+        if (picked.isEmpty()) {
+            Settings.setLastVersion(ctx, version)
+            return Result.success()
+        }
 
-        Notifier.show(ctx, picked)
+        // 只有真的弹出去了才记账；失败就不写 version，下一轮继续尝试
+        if (!Notifier.show(ctx, picked)) {
+            Log.w(TAG, "notify blocked/failed, keep unsent for next poll")
+            return Result.success()
+        }
+        Settings.setLastVersion(ctx, version)
         Settings.markNotified(ctx, picked.map { it.id })
         Settings.bumpDailyCount(ctx, picked.size)
         return Result.success()

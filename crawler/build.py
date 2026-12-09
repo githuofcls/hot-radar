@@ -86,9 +86,18 @@ def apply_overrides(src, overrides: dict):
 
 
 def scheduled_slot(now: datetime) -> datetime:
-    """最近的 07 / 37 分整点，用来对齐 meta.scheduledFor。"""
-    minute = 7 if now.minute < 37 else 37
-    return now.replace(minute=minute, second=0, microsecond=0)
+    """本轮「本该」执行的时间，对齐 7/37 分。
+
+    必须取**已经过去**的那个槽位。旧实现只判断 minute<37 → 7，
+    在 00:00–00:06 这种时刻会返回「本小时 07 分」——一个未来的时间，
+    于是 meta.scheduledFor > generatedAt，延迟判断直接失真。
+    """
+    if now.minute >= 37:
+        return now.replace(minute=37, second=0, microsecond=0)
+    if now.minute >= 7:
+        return now.replace(minute=7, second=0, microsecond=0)
+    previous = now - timedelta(hours=1)
+    return previous.replace(minute=37, second=0, microsecond=0)
 
 
 def in_cooldown(prev: dict, now: datetime) -> bool:
@@ -367,7 +376,8 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     feed = {"schema": 1, "version": version, "generatedAt": generated, "events": events[:ARTIFACT_LIMIT]}
-    dump_json(DATA / "meta.json", meta)
+    # 先写数据文件，最后写 meta：meta 是「提交指针」，它一更新就代表整批可用。
+    # 反过来先写 meta，进程中途挂掉会留下「指针指向半成品」的状态。
     dump_json(DATA / "feed.json", feed)
 
     categories: dict[str, list[dict]] = {}
@@ -387,6 +397,9 @@ def main(argv: list[str] | None = None) -> int:
         DATA / "status.json",
         {"schema": 1, "version": version, "generatedAt": generated, "runId": run_id, "sources": status_sources},
     )
+
+    # meta 最后写：它是这批数据的「提交指针」
+    dump_json(DATA / "meta.json", meta)
 
     set_output("published", "true")
     _print_summary(meta, status_sources)
