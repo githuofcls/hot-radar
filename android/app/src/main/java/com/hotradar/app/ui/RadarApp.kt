@@ -21,11 +21,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -44,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hotradar.app.data.Meta
@@ -52,7 +59,6 @@ import java.time.Duration
 import java.time.Instant
 
 // 只保留展示顺序和中文名；哪些分类真的存在，由当前数据决定。
-// 之前硬编码全部 9 个分类，导致「时政」永远是空页（没有源归到 politics）。
 private val CATEGORY_LABELS: Map<String, String> = linkedMapOf(
     "society" to "社会",
     "politics" to "时政",
@@ -64,10 +70,16 @@ private val CATEGORY_LABELS: Map<String, String> = linkedMapOf(
     "sports" to "体育",
 )
 
+private const val SCREEN_FEED = "feed"
+private const val SCREEN_FAVORITES = "favorites"
+private const val SCREEN_SEARCH = "search"
+
 @Composable
 fun RadarApp(vm: FeedViewModel) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var screen by rememberSaveable { mutableStateOf(SCREEN_FEED) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
 
     val ui = vm.ui
 
@@ -89,63 +101,173 @@ fun RadarApp(vm: FeedViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("热点雷达", fontWeight = FontWeight.SemiBold) },
-                actions = {
-                    if (ui.loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp).padding(end = 4.dp),
-                            strokeWidth = 2.dp,
-                        )
+                title = {
+                    Text(
+                        text = when (screen) {
+                            SCREEN_FAVORITES -> "收藏"
+                            SCREEN_SEARCH -> "搜索"
+                            else -> "热点雷达"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                navigationIcon = {
+                    if (screen != SCREEN_FEED) {
+                        TextButton(onClick = { screen = SCREEN_FEED }) { Text("返回") }
                     }
-                    TextButton(onClick = vm::refresh, enabled = !ui.loading) { Text("刷新") }
-                    TextButton(onClick = { showSettings = true }) { Text("设置") }
+                },
+                actions = {
+                    if (screen == SCREEN_FEED) {
+                        if (ui.loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp).padding(end = 4.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                        IconButton(onClick = vm::refresh, enabled = !ui.loading) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                        }
+                        TextButton(onClick = { screen = SCREEN_FAVORITES }) { Text("收藏") }
+                        TextButton(onClick = { screen = SCREEN_SEARCH }) { Text("搜索") }
+                        TextButton(onClick = { showSettings = true }) { Text("设置") }
+                    }
                 },
             )
         },
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-            FreshnessStrip(ui)
-            val availableCategories = categoriesInOrder(ui.snapshot?.feed?.events?.map { it.category }.orEmpty())
-            CategoryBar(
-                selected = ui.category,
-                categories = availableCategories,
-                onSelect = vm::setCategory,
-            )
+            when (screen) {
+                SCREEN_FAVORITES -> FavoritesScreen(ui, vm) { event ->
+                    vm.markRead(event.id)
+                    selectedId = event.id
+                }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                val snapshot = ui.snapshot
-                when {
-                    snapshot == null && ui.loading -> CenterHint("正在加载…")
-                    snapshot == null -> SetupHint(
-                        error = ui.error,
-                        onOpenSettings = { showSettings = true },
-                        onRetry = vm::refresh,
-                    )
-                    else -> {
-                        val events = vm.visibleEvents()
-                        if (events.isEmpty()) {
-                            CenterHint("这个分类下暂时没有内容")
-                        } else {
-                            EventList(
-                                events = events,
-                                readIds = ui.readIds,
-                                onOpen = { event ->
-                                    vm.markRead(event.id)
-                                    selectedId = event.id
-                                },
-                            )
-                        }
-                    }
+                SCREEN_SEARCH -> SearchScreen(
+                    query = query,
+                    onQueryChange = { query = it },
+                    results = vm.searchEvents(query),
+                    readIds = ui.readIds,
+                ) { event ->
+                    vm.markRead(event.id)
+                    selectedId = event.id
+                }
+
+                else -> FeedScreen(ui, vm) { event ->
+                    vm.markRead(event.id)
+                    selectedId = event.id
                 }
             }
         }
     }
 
-    val selected = ui.snapshot?.feed?.events?.firstOrNull { it.id == selectedId }
+    val selected = (ui.snapshot?.feed?.events?.firstOrNull { it.id == selectedId })
+        ?: ui.favorites.firstOrNull { it.id == selectedId }?.event
     if (selected != null) {
-        EventSheet(event = selected, onDismiss = { selectedId = null })
+        EventSheet(
+            event = selected,
+            isFavorite = vm.isFavorite(selected.id),
+            onToggleFavorite = { vm.toggleFavorite(selected) },
+            onDismiss = { selectedId = null },
+        )
     }
 }
+
+// ---------------------------------------------------------------- 列表页
+
+@Composable
+private fun FeedScreen(ui: UiState, vm: FeedViewModel, onOpen: (RadarEvent) -> Unit) {
+    FreshnessStrip(ui)
+    val availableCategories =
+        categoriesInOrder(ui.snapshot?.feed?.events?.map { it.category }.orEmpty())
+    CategoryBar(
+        selected = ui.category,
+        categories = availableCategories,
+        onSelect = vm::setCategory,
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        val snapshot = ui.snapshot
+        when {
+            snapshot == null && ui.loading -> CenterHint("正在加载…")
+            snapshot == null -> SetupHint(
+                error = ui.error,
+                onRetry = vm::refresh,
+            )
+
+            else -> {
+                val events = vm.visibleEvents()
+                if (events.isEmpty()) {
+                    CenterHint("这个分类下暂时没有内容")
+                } else {
+                    EventList(events = events, readIds = ui.readIds, onOpen = onOpen)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesScreen(ui: UiState, vm: FeedViewModel, onOpen: (RadarEvent) -> Unit) {
+    val events = vm.favoriteEvents()
+    if (events.isEmpty()) {
+        CenterHint("还没有收藏。打开任意事件，点「收藏」即可。")
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(events, key = { it.id }) { event ->
+            EventCard(
+                event = event,
+                read = ui.readIds.contains(event.id),
+                onClick = { onOpen(event) },
+                trailing = {
+                    TextButton(onClick = { vm.toggleFavorite(event) }) { Text("移除") }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchScreen(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    results: List<RadarEvent>,
+    readIds: Set<String>,
+    onOpen: (RadarEvent) -> Unit,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        singleLine = true,
+        placeholder = { Text("搜索标题 / 摘要 / 来源") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = {}),
+    )
+    when {
+        query.isBlank() -> CenterHint("输入关键词开始搜索（只搜当前列表与收藏，断网也能用）")
+        results.isEmpty() -> CenterHint("没有匹配的内容")
+        else -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(results, key = { it.id }) { event ->
+                EventCard(
+                    event = event,
+                    read = readIds.contains(event.id),
+                    onClick = { onOpen(event) },
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 组件
 
 @Composable
 private fun FreshnessStrip(ui: UiState) {
@@ -240,7 +362,12 @@ private fun EventList(
 }
 
 @Composable
-private fun EventCard(event: RadarEvent, read: Boolean, onClick: () -> Unit) {
+private fun EventCard(
+    event: RadarEvent,
+    read: Boolean,
+    onClick: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     ElevatedCard(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -252,22 +379,26 @@ private fun EventCard(event: RadarEvent, read: Boolean, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Spacer(modifier = Modifier.weight(1f))
-                // 单源事件显示来源名；多源显示数量。热度会并排同分，需要来源做上下文。
-                val leadSource = event.sources.firstOrNull()?.sourceName.orEmpty()
-                val sourceText = if (event.sourceCount >= 2 || leadSource.isBlank()) {
-                    if (event.sourceCount >= 2) "${event.sourceCount} 个来源" else ""
+                if (trailing != null) {
+                    trailing()
                 } else {
-                    leadSource
-                }
-                if (sourceText.isNotBlank()) {
-                    Text(
-                        text = sourceText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
+                    // 单源事件显示来源名；多源显示数量。热度会并排同分，需要来源做上下文。
+                    val leadSource = event.sources.firstOrNull()?.sourceName.orEmpty()
+                    val sourceText = if (event.sourceCount >= 2) {
+                        "${event.sourceCount} 个来源"
+                    } else {
+                        leadSource
+                    }
+                    if (sourceText.isNotBlank()) {
+                        Text(
+                            text = sourceText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -315,7 +446,12 @@ private fun HeatBadge(heat: Double, trend: String) {
 }
 
 @Composable
-private fun EventSheet(event: RadarEvent, onDismiss: () -> Unit) {
+private fun EventSheet(
+    event: RadarEvent,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -334,6 +470,9 @@ private fun EventSheet(event: RadarEvent, onDismiss: () -> Unit) {
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = onToggleFavorite) {
+                    Text(if (isFavorite) "已收藏" else "收藏")
+                }
                 TextButton(onClick = onDismiss) { Text("关闭") }
             }
             Spacer(modifier = Modifier.height(4.dp))
@@ -348,10 +487,7 @@ private fun EventSheet(event: RadarEvent, onDismiss: () -> Unit) {
             }
 
             Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = "来源（${event.sources.size}）",
-                style = MaterialTheme.typography.titleSmall,
-            )
+            Text(text = "来源（${event.sources.size}）", style = MaterialTheme.typography.titleSmall)
             Spacer(modifier = Modifier.height(8.dp))
             event.sources.forEachIndexed { index, source ->
                 Surface(
@@ -391,6 +527,8 @@ private fun EventSheet(event: RadarEvent, onDismiss: () -> Unit) {
         }
     }
 }
+
+// ---------------------------------------------------------------- 设置
 
 @Composable
 private fun SettingsScreen(
@@ -481,15 +619,22 @@ private fun SettingsScreen(
     }
 }
 
+// ---------------------------------------------------------------- 提示
+
 @Composable
 private fun CenterHint(text: String) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(text = text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 28.dp),
+        )
     }
 }
 
 @Composable
-private fun SetupHint(error: String?, onOpenSettings: () -> Unit, onRetry: () -> Unit) {
+private fun SetupHint(error: String?, onRetry: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(28.dp),
         verticalArrangement = Arrangement.Center,
@@ -503,10 +648,7 @@ private fun SetupHint(error: String?, onOpenSettings: () -> Unit, onRetry: () ->
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(18.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextButton(onClick = onRetry) { Text("重试") }
-            TextButton(onClick = onOpenSettings) { Text("去设置") }
-        }
+        TextButton(onClick = onRetry) { Text("重试") }
     }
 }
 

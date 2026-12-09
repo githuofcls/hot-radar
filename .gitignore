@@ -20,3 +20,4 @@ android/.idea/
 android/*.iml
 android/screenshot*.png
 android/_p*.png
+android/_s*.png
