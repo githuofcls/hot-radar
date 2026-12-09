@@ -110,6 +110,18 @@ def in_cooldown(prev: dict, now: datetime) -> bool:
         return False
 
 
+def should_hold_publish(prev_events: int, new_events: int, failed: int, min_ratio: float) -> bool:
+    """数据明显缩水、且确实有源失败时，宁可保留上一轮产物。
+
+    为什么需要：多个源同时超时（RSSHub 限流）时，流水线会"成功"发布一份
+    只有一半内容的数据。用户看到的是列表变少，却没有任何告警——比 404 更隐蔽。
+    只有在「有失败」且「跌幅超过阈值」时才拦截，避免误伤正常的数量波动。
+    """
+    if prev_events <= 0 or failed <= 0:
+        return False
+    return new_events < prev_events * min_ratio
+
+
 def is_due(src, prev: dict, now: datetime) -> bool:
     last = prev.get("lastRunAt")
     if not last:
@@ -222,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         sources = [s for s in sources if s.id in only]
 
     now = now_utc()
+    run_id = os.getenv("GITHUB_RUN_ID") or f"local-{int(started)}"
     results: list[SourceResult] = []
     todo: list[tuple] = []
 
@@ -331,13 +344,37 @@ def main(argv: list[str] | None = None) -> int:
     for event in events:
         event["updatedAt"] = now_s
 
+    # ---- 质量闸门：源大面积失败导致数据明显缩水时，保留上一轮
+    status_sources = build_status(results, prev_srcs, now, settings)
+    failed_now = sum(
+        1 for r in results if r.stage in ATTEMPT_STAGES and (not r.ok) and r.kind != "PolicySkip"
+    )
+    min_ratio = float((settings.get("publish_guard") or {}).get("min_ratio", 0.6))
+    prev_events_count = len(prev_feed.get("events", []) or [])
+    if should_hold_publish(prev_events_count, len(events), failed_now, min_ratio):
+        dump_json(
+            DATA / "status.json",
+            {
+                "schema": 1,
+                "version": prev_feed.get("version") or "hold",
+                "generatedAt": iso(now_utc()),
+                "runId": run_id,
+                "hold": True,
+                "sources": status_sources,
+            },
+        )
+        set_output("published", "false")
+        print(
+            f"[build] 质量闸门拦截：事件 {len(events)} < 上一轮 {prev_events_count}×{min_ratio:.2f}，"
+            f"且有 {failed_now} 个源失败，保留上一轮产物"
+        )
+        return 0
+
     # ---- 产物
-    run_id = os.getenv("GITHUB_RUN_ID") or f"local-{int(started)}"
     suffix = (re.sub(r"[^0-9]", "", run_id)[-6:] or re.sub(r"[^0-9a-zA-Z]", "", run_id)[-6:] or "000000")
     version = f"{now_s}-{suffix}"
     generated = iso(now_utc())
 
-    status_sources = build_status(results, prev_srcs, now, settings)
     ok_count = sum(1 for s in status_sources if s["ok"] and s["stage"] in ATTEMPT_STAGES)
     policy = sum(1 for s in status_sources if s["kind"] == "PolicySkip")
     failed = sum(
