@@ -31,6 +31,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -74,9 +75,11 @@ fun RadarApp(vm: FeedViewModel) {
         SettingsScreen(
             initialBaseUrls = ui.baseUrlsText,
             initialBlocked = ui.blockedText,
+            initialKeywords = ui.keywordsText,
+            initialPush = ui.pushEnabled,
             onBack = { showSettings = false },
-            onSave = { baseUrls, blocked ->
-                vm.saveSettings(baseUrls, blocked)
+            onSave = { baseUrls, blocked, keywords, push ->
+                vm.saveSettings(baseUrls, blocked, keywords, push)
                 showSettings = false
             },
         )
@@ -393,18 +396,26 @@ private fun EventSheet(event: RadarEvent, onDismiss: () -> Unit) {
 private fun SettingsScreen(
     initialBaseUrls: String,
     initialBlocked: String,
+    initialKeywords: String,
+    initialPush: Boolean,
     onBack: () -> Unit,
-    onSave: (String, String) -> Unit,
+    onSave: (String, String, String, Boolean) -> Unit,
 ) {
     var baseUrls by rememberSaveable { mutableStateOf(initialBaseUrls) }
     var blocked by rememberSaveable { mutableStateOf(initialBlocked) }
+    var keywords by rememberSaveable { mutableStateOf(initialKeywords) }
+    var pushEnabled by rememberSaveable { mutableStateOf(initialPush) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("设置") },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
-                actions = { TextButton(onClick = { onSave(baseUrls, blocked) }) { Text("保存") } },
+                actions = {
+                    TextButton(onClick = { onSave(baseUrls, blocked, keywords, pushEnabled) }) {
+                        Text("保存")
+                    }
+                },
             )
         },
     ) { padding ->
@@ -436,6 +447,28 @@ private fun SettingsScreen(
                 minLines = 4,
                 placeholder = { Text("每行一个词，标题包含即隐藏") },
                 supportingText = { Text("只在本机生效，不会上传") },
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("热点提醒", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "每 30 分钟查一次 · 23:00–08:00 免打扰 · 每天最多 6 条",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = pushEnabled, onCheckedChange = { pushEnabled = it })
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = keywords,
+                onValueChange = { keywords = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                placeholder = { Text("每行一个词，例如：芯片、降息") },
+                supportingText = { Text("命中即提醒；留空则只推热度高的") },
             )
 
             Spacer(modifier = Modifier.height(22.dp))

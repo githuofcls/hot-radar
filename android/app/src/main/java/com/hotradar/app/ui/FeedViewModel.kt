@@ -10,6 +10,7 @@ import com.hotradar.app.data.RadarEvent
 import com.hotradar.app.data.RadarRepository
 import com.hotradar.app.data.Settings
 import com.hotradar.app.data.Snapshot
+import com.hotradar.app.push.PushScheduler
 import kotlinx.coroutines.launch
 
 data class UiState(
@@ -21,6 +22,8 @@ data class UiState(
     val blockedWords: List<String> = emptyList(),
     val baseUrlsText: String = "",
     val blockedText: String = "",
+    val keywordsText: String = "",
+    val pushEnabled: Boolean = false,
 )
 
 class FeedViewModel(app: Application) : AndroidViewModel(app) {
@@ -34,6 +37,8 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
             blockedWords = Settings.blockedWords(app),
             baseUrlsText = Settings.baseUrlsText(app),
             blockedText = Settings.blockedWordsText(app),
+            keywordsText = Settings.keywordsText(app),
+            pushEnabled = Settings.pushEnabled(app),
         )
     )
         private set
@@ -65,13 +70,24 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         ui = ui.copy(readIds = Settings.readIds(getApplication()))
     }
 
-    fun saveSettings(baseUrls: String, blocked: String) {
-        Settings.setBaseUrls(getApplication(), baseUrls)
-        Settings.setBlockedWords(getApplication(), blocked)
+    fun saveSettings(baseUrls: String, blocked: String, keywords: String, pushEnabled: Boolean) {
+        val app = getApplication<Application>()
+        Settings.setBaseUrls(app, baseUrls)
+        Settings.setBlockedWords(app, blocked)
+        Settings.setKeywords(app, keywords)
+        Settings.setPushEnabled(app, pushEnabled)
+
+        PushScheduler.apply(app, pushEnabled)
+        if (pushEnabled) {
+            PushScheduler.checkNow(app)  // 立刻查一次，不用等 30 分钟
+        }
+
         ui = ui.copy(
             baseUrlsText = baseUrls,
             blockedText = blocked,
-            blockedWords = Settings.blockedWords(getApplication()),
+            keywordsText = keywords,
+            pushEnabled = pushEnabled,
+            blockedWords = Settings.blockedWords(app),
         )
         refresh()
     }

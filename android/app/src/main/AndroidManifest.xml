@@ -3,6 +3,8 @@
 
     <!-- 只读静态产物：启动拉 meta/feed，下拉刷新时再拉一次 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13+ 发通知需要运行时授权；31 及以下不需要 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"

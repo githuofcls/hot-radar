@@ -41,6 +41,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      published: ${{ steps.crawl.outputs.published }}
     steps:
       - uses: actions/checkout@v4
 
@@ -64,6 +66,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: crawl
+        id: crawl
         env:
           TZ: Asia/Shanghai
           ONLY: ${{ github.event.inputs.only }}
@@ -72,7 +75,8 @@ jobs:
           LLM_API_BASE: ${{ secrets.LLM_API_BASE }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
-        run: python -m crawler.build
+        # push 触发说明代码变了，强制跑一轮并发布；定时触发仍走「到期才跑」的闸门
+        run: python -m crawler.build ${{ github.event_name == 'push' && '--force' || '' }}
 
       - name: report
         if: always()
@@ -80,15 +84,16 @@ jobs:
         run: python -m crawler.report
 
       # 数据不提交进仓库：走 Pages artifact 部署，避免仓库每天长大 200MB
+      # 关键：只有真的发布了才上传，否则会把空目录部署上去，线上直接 404
       - name: upload pages artifact
-        if: github.event.inputs.dry_run != 'true'
+        if: steps.crawl.outputs.published == 'true' && github.event.inputs.dry_run != 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: data
 
   deploy:
     needs: build
-    if: github.event.inputs.dry_run != 'true'
+    if: needs.build.outputs.published == 'true' && github.event.inputs.dry_run != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

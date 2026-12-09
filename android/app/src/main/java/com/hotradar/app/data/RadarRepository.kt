@@ -1,6 +1,7 @@
 package com.hotradar.app.data
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -19,6 +20,10 @@ import java.util.concurrent.TimeUnit
  * - 网络失败返回 Result.failure，UI 继续展示缓存，不让用户看到白屏
  */
 class RadarRepository(private val context: Context) {
+
+    private companion object {
+        const val TAG = "RadarRepo"
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -90,10 +95,14 @@ class RadarRepository(private val context: Context) {
                 .header("Accept", "application/json")
                 .build()
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "HTTP ${response.code} $url")
+                    return null
+                }
                 response.body?.string()
             }
         } catch (e: Exception) {
+            Log.w(TAG, "IO ${e.javaClass.simpleName} $url: ${e.message}")
             null
         }
     }

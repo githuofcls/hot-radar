@@ -60,6 +60,22 @@ def dump_json(path: Path, obj) -> None:
     tmp.replace(path)
 
 
+def set_output(name: str, value: str) -> None:
+    """把「这轮有没有真的发布」告诉 workflow。
+
+    为什么必须有：发布闸门会跳过写产物，但 artifact 部署仍然会把空的 data/
+    传上去，线上直接变 404。所有 run 都显示 success，极难发现。
+    """
+    path = os.getenv("GITHUB_OUTPUT")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(f"{name}={value}\n")
+    except OSError:
+        pass
+
+
 def apply_overrides(src, overrides: dict):
     rule = overrides.get(src.id) or {}
     if "enabled" in rule:
@@ -232,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                 dump_json(FIXTURES / f"{res.id}.json", {"kind": kind, "payload": res.raw_payload})
 
     if args.probe:
+        set_output("published", "false")
         _print_probe(results)
         return 0
 
@@ -240,10 +257,12 @@ def main(argv: list[str] | None = None) -> int:
     # App 端看起来像是"采集全挂了"。
     has_attempts = any(res.stage in ATTEMPT_STAGES for res in results)
     if not has_attempts:
+        set_output("published", "false")
         print("[build] 无源到期，跳过发布（保留上一轮产物）")
         _print_probe(results)
         return 0
     if only and not os.getenv("PUBLISH_PARTIAL"):
+        set_output("published", "false")
         print("[build] 指定了 --only，默认不发布（避免用部分源覆盖全量 feed；需要时设 PUBLISH_PARTIAL=1）")
         _print_probe(results)
         return 0
@@ -369,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         {"schema": 1, "version": version, "generatedAt": generated, "runId": run_id, "sources": status_sources},
     )
 
+    set_output("published", "true")
     _print_summary(meta, status_sources)
     return 0
 
