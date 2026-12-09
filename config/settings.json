@@ -3,6 +3,9 @@
   "timezone": "Asia/Shanghai",
   "retention_hours": 72,
   "stale_after_minutes": 120,
+  "filter": {
+    "drop_digest": true
+  },
   "cluster": {
     "jaccard_threshold": 0.35,
     "window_hours": 24,

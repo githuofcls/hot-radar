@@ -249,16 +249,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # ---- 过滤
-    rules = filter_rules.Rules(FILTERS / "entertainment.json")
+    rules = filter_rules.Rules(
+        FILTERS / "entertainment.json",
+        drop_digest=bool((settings.get("filter") or {}).get("drop_digest", True)),
+    )
     src_map = {s.id: s for s in sources}
     kept: list[tuple[Entry, str, str]] = []
     dropped_rules = 0
+    dropped_digest = 0
     for res in results:
         if not res.ok:
             continue
         src = src_map[res.id]
         for item in res.items:
             label, rule = rules.verdict(item.title)
+            if label == "digest":
+                dropped_digest += 1
+                continue
             if label == "soft":
                 dropped_rules += 1
                 continue
@@ -332,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
             "afterFilter": len(final),
             "events": len(events),
             "droppedSoft": dropped_rules + dropped_llm,
+            "droppedDigest": dropped_digest,
         },
         "sources": {"ok": ok_count, "degraded": policy, "failed": failed, "skipped": skipped_count},
         "filterVersion": rules.version,
