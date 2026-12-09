@@ -8,6 +8,15 @@ name: crawl-and-publish
 on:
   schedule:
     - cron: "7,37 * * * *"
+  # 采集端代码/配置/词库变更时自动跑一轮，顺带完成首次部署。
+  # 只盯这几条路径，改 App 或文档不会触发采集。
+  push:
+    branches: [main]
+    paths:
+      - "crawler/**"
+      - "config/**"
+      - "filters/**"
+      - ".github/workflows/crawl.yml"
   workflow_dispatch:
     inputs:
       only:
