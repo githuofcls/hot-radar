@@ -16,15 +16,13 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        // 发布版默认指向你自己的 Pages 域名，打包后可在 App 设置里改
-        buildConfigField("String", "DEFAULT_BASE", "\"https://YOUR-NAME.github.io/hot-radar\"")
+        // 默认直接指向已部署的 Pages，装上即可用；本地联调在 App 设置里临时改 127.0.0.1:8080
+        buildConfigField("String", "DEFAULT_BASE", "\"https://githuofcls.github.io/hot-radar\"")
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
-            // 本地联调：配合 adb reverse，手机直接读电脑上的 data/ 产物
-            buildConfigField("String", "DEFAULT_BASE", "\"http://127.0.0.1:8080\"")
         }
         release {
             isMinifyEnabled = false

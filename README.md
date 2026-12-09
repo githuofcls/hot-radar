@@ -3,6 +3,9 @@
 去娱乐化的全网热点聚合器。采集端跑在 GitHub Actions（零成本、出口 IP 天然轮换），
 阅读端读静态 JSON，App 只做展示与个性化过滤。
 
+**线上数据**：https://githuofcls.github.io/hot-radar/
+**仓库**：https://github.com/githuofcls/hot-radar
+
 ```
 采集端（无头）          →  静态产物  →  阅读端
 GitHub Actions cron        Pages CDN     Android App
